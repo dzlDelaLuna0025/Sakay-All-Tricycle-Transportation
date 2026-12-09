@@ -13,10 +13,7 @@ const SESSION_DAYS = 7;
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
-// =====================================================================
 // Database helpers
-// =====================================================================
-
 const db = new sqlite3.Database(path.join(__dirname, 'ngilo.db'));
 
 function run(sql, params = []) {
@@ -40,7 +37,7 @@ function all(sql, params = []) {
   });
 }
 
-// sqlite3 uses one connection, so transactions from different requests must wait their turn.
+// sqlite3 uses one connection.
 let transactionQueue = Promise.resolve();
 function transaction(work) {
   const next = transactionQueue.then(async () => {
@@ -60,9 +57,7 @@ function transaction(work) {
 
 const placeholders = (list) => list.map(() => '?').join(', ');
 
-// =====================================================================
-// Errors and input helpers
-// =====================================================================
+// Mga Error at input helpers
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -92,7 +87,6 @@ function readPicture(value) {
   return value;
 }
 
-// School-project rule: any non-empty password works. bcrypt only reads the first 72 characters.
 function readNewPassword(password, confirmation) {
   if (typeof password !== 'string' || !password) throw new HttpError(400, 'Enter a password.');
   if (password.length > 72) throw new HttpError(400, 'Password can be at most 72 characters.');
@@ -100,14 +94,12 @@ function readNewPassword(password, confirmation) {
   return password;
 }
 
-// =====================================================================
-// Tricycle services, places and fares
-// =====================================================================
+// Mga Service it Tricycle, lugar ag bayad.
 
 const FARE_RULES = {
-  kaliboLeg: 15, // any ride inside Kalibo, or the Kalibo leg to/from Oyo Torong
-  interTownLeg: 20, // Oyo Torong <-> Pob. Numancia side
-  residentialLeg: 20, // Pob. Numancia <-> a residential area
+  kaliboLeg: 15, // Siin nga pwedeng mag-barangay
+  interTownLeg: 20, // Kalibo, Numancia vice-versa
+  residentialLeg: 20, // Pasulod it Numancia
   additionalCharges: 0,
 };
 
@@ -128,8 +120,7 @@ const SERVICES = [
   { code: 'NAVITAS', name: 'Navitas', town: 'Numancia', color: 'Green', residential: true },
 ];
 
-// Barangays each service may pick up from and drop off in. Names match barangays.json.
-// Pob. Numancia may serve every barangay of Numancia.
+// Pwedeng magnaog kung siin asta.
 const SERVICE_AREAS = {
   POB_KLB: ['Poblacion', 'Andagao', 'Estancia', 'New Buswang'],
   ANDAGAO: ['Andagao'],
@@ -149,13 +140,11 @@ const SERVICE_AREAS = {
 
 const TRANSFER_POINT = 'Oyo Torong';
 
-// Service markers on the map (one per service) and the transfer point.
 const PLACES = SERVICES.map((s) => ({ name: s.name, serviceCode: s.code }));
 
 const findService = (code) => SERVICES.find((s) => s.code === code);
 const isPoblacionService = (code) => code === 'POB_KLB' || code === 'POB_NUM';
 
-// Services allowed in a barangay: its own service first, then the Poblacion service.
 function servicesFor(barangay) {
   return SERVICES.filter((s) => {
     const area = SERVICE_AREAS[s.code];
@@ -165,7 +154,6 @@ function servicesFor(barangay) {
     .map((s) => s.code);
 }
 
-// The Poblacion service of the same town, if it may also cover all of this service's barangays.
 function backupService(code) {
   const service = findService(code);
   const pob = service.town === 'Kalibo' ? 'POB_KLB' : 'POB_NUM';
@@ -174,13 +162,11 @@ function backupService(code) {
   return area === 'all' || SERVICE_AREAS[code].every((name) => area.includes(name)) ? pob : null;
 }
 
-// =====================================================================
-// Barangay boundaries (official PSA/NAMRIA polygons in barangays.json)
-// =====================================================================
+// Barangay boundaries sa "barangay.json"
 
 const BARANGAYS = require('./barangays.json').barangays;
 
-// Ray casting: is the point inside this ring of [lng, lat] pairs?
+// Point Map nga bukon it relate sa Numancia ag Kalibo.
 function insideRing(lng, lat, ring) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -191,7 +177,6 @@ function insideRing(lng, lat, ring) {
   return inside;
 }
 
-// A polygon is an outer ring plus optional holes.
 const insidePolygon = (lng, lat, [outer, ...holes]) =>
   insideRing(lng, lat, outer) && !holes.some((hole) => insideRing(lng, lat, hole));
 
@@ -202,7 +187,6 @@ function findBarangay(lat, lng) {
   });
 }
 
-// Checks a map point and returns its barangay and the services allowed there.
 function describePoint(point) {
   const lat = Number(point?.lat);
   const lng = Number(point?.lng);
@@ -224,7 +208,7 @@ function describePoint(point) {
   };
 }
 
-// The boundaries as GeoJSON for the map, with each barangay's main service colour.
+// Color boundaries base sa color code it mga tricycle.
 const coverageGeoJson = {
   type: 'FeatureCollection',
   features: BARANGAYS.map((b) => {
@@ -247,8 +231,6 @@ function leg(serviceCode, from, to, farePerHead, label) {
   return { serviceCode, serviceName: label || service.name, color: service.color, from, to, farePerHead };
 }
 
-// Splits a trip into tricycle rides (segments) and adds up the fare per passenger.
-// `from` and `to` come from describePoint().
 function computeFare(from, to, passengers = 1) {
   if (!Number.isInteger(passengers) || passengers < 1 || passengers > 6) {
     throw new HttpError(400, 'Passengers must be between 1 and 6.');
@@ -279,7 +261,6 @@ function computeFare(from, to, passengers = 1) {
     }
     segments.push(leg(end.code, TRANSFER_POINT, to.label, FARE_RULES.kaliboLeg));
   } else {
-    // Inside Numancia only Pob. Numancia <-> a residential area has a fare rule.
     const residential = start.code === 'POB_NUM' && end.residential ? end : start;
     const valid = (start.code === 'POB_NUM' && end.residential) || (start.residential && end.code === 'POB_NUM');
     if (!valid) throw new HttpError(422, 'This Numancia route has no fare rule yet.');
@@ -306,9 +287,7 @@ function readPassengers(value) {
   return value === undefined || value === '' ? 1 : Number(value);
 }
 
-// =====================================================================
 // Database structure
-// =====================================================================
 
 async function columnNames(table) {
   return (await all(`PRAGMA table_info(${table})`)).map((column) => column.name);
@@ -357,7 +336,7 @@ async function createTables() {
     is_residential INTEGER NOT NULL DEFAULT 0
   )`);
 
-  // Every place on the map, with the coordinates found in OpenStreetMap (or set by the admin).
+  // Mapa nga pwedeng magset it anang barangay it trisikel.
   await run(`CREATE TABLE IF NOT EXISTS places (
     name TEXT PRIMARY KEY,
     service_id TEXT REFERENCES services(service_id),
@@ -384,7 +363,6 @@ async function createTables() {
     location_at DATETIME
   )`);
 
-  // Demo tricycles from the first version. Only read for rides booked before driver accounts existed.
   await run(`CREATE TABLE IF NOT EXISTS tricycles (
     tricycle_id TEXT PRIMARY KEY,
     driver_name TEXT NOT NULL,
@@ -416,7 +394,6 @@ async function createTables() {
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
 
-  // One row per tricycle ride of a trip. A trip with transfers has several segments.
   await run(`CREATE TABLE IF NOT EXISTS ride_segments (
     segment_id TEXT PRIMARY KEY,
     ride_id TEXT NOT NULL REFERENCES rides(ride_id),
@@ -463,7 +440,6 @@ async function createTables() {
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
 
-  // Addresses of map points from Nominatim (display only).
   await run(`CREATE TABLE IF NOT EXISTS address_cache (
     cache_key TEXT PRIMARY KEY,
     address TEXT NOT NULL,
@@ -503,7 +479,6 @@ async function createTables() {
   }
 }
 
-// Brings databases from older versions up to date without deleting accounts or rides.
 async function upgradeOldDatabase() {
   await addMissingColumns('users', [
     ['surname', "TEXT NOT NULL DEFAULT ''"],
@@ -540,13 +515,11 @@ async function upgradeOldDatabase() {
   ]);
   await run('UPDATE rides SET fare_per_head = fare / passengers WHERE fare_per_head = 0');
 
-  // The old full_name column repeated first/middle/surname. Keep the name, then drop the column.
   if ((await columnNames('users')).includes('full_name')) {
     await run("UPDATE users SET first_name = full_name WHERE first_name = '' AND surname = '' AND full_name <> ''");
     await run('ALTER TABLE users DROP COLUMN full_name');
   }
 
-  // Coordinates used to live in place_locations; they now sit in the places table.
   const oldTable = await get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'place_locations'");
   if (oldTable) {
     await run(`UPDATE places SET (lat, lng, address, precise, source, located_at) =
@@ -556,9 +529,7 @@ async function upgradeOldDatabase() {
     await run('DROP TABLE place_locations');
   }
 
-  // Moving from Google Maps to OpenStreetMap: Google's geocoded positions and cached routes may not be
-  // kept or shown on another map, so they are cleared and looked up again in OpenStreetMap.
-  // Positions the admin set by hand are kept.
+// Google Maps to OpenStreetMap.
   if ((await columnNames('places')).includes('google_place_id')) {
     await run(
       "UPDATE places SET lat = NULL, lng = NULL, address = NULL, precise = 0, source = NULL WHERE source IS NOT 'manual'",
@@ -586,12 +557,11 @@ async function saveServicesAndPlaces() {
       [name, serviceId, kind],
     );
   }
-  // 'Andagao, Kalibo' was a place of Pob. Kalibo before Andagao had its own service.
+
   const names = rows.map(([name]) => name);
   await run(`DELETE FROM places WHERE name NOT IN (${placeholders(names)})`, names);
 }
 
-// Creates the admin account, or replaces the old admin/admin password.
 async function setUpAdmin() {
   const admin = await get("SELECT user_id, password FROM users WHERE role = 'admin' LIMIT 1");
   const usesOldPassword = admin && (await bcrypt.compare('admin', admin.password));
@@ -614,9 +584,6 @@ async function setUpAdmin() {
   }
 }
 
-// Driver usernames are made from the registered name: first given name + surname, lowercase, letters and
-// digits only. "Juan" + "Dela Cruz" -> juandelacruz, "Mark Anthony" + "Reyes" -> markreyes.
-// A taken name gets the next free number: juandelacruz, juandelacruz2, juandelacruz3 ...
 function usernameBase(firstName, surname) {
   const clean = (value) =>
     String(value || '')
@@ -628,7 +595,6 @@ function usernameBase(firstName, surname) {
   return (clean(firstGivenName) + clean(surname)).slice(0, 36) || 'driver';
 }
 
-// True when the username is the base itself or the base with a number of 2 or more.
 function isNameUsername(username, base) {
   const name = String(username).toLowerCase();
   if (name === base) return true;
@@ -636,8 +602,6 @@ function isNameUsername(username, base) {
   return /^[1-9]\d*$/.test(suffix) && Number(suffix) >= 2;
 }
 
-// First free username for this base, checked against every account in the database (passengers and the
-// admin included). Call it inside transaction() so two sign-ups can't pick the same name at once.
 async function uniqueUsername(base, exceptUserId = '') {
   const rows = await all(
     'SELECT LOWER(username) AS name FROM users WHERE (LOWER(username) = ? OR LOWER(username) GLOB ?) AND user_id <> ?',
@@ -650,8 +614,6 @@ async function uniqueUsername(base, exceptUserId = '') {
   return `${base}${n}`;
 }
 
-// Drivers registered before usernames were generated (and the old sample accounts like estancia1) get
-// their name-based username once. Drivers who already have one keep it, so it never changes on restart.
 async function giveDriversNameUsernames() {
   const drivers = await all(
     "SELECT user_id, username, first_name, surname FROM users WHERE role = 'driver' ORDER BY created_at, user_id",
@@ -668,11 +630,7 @@ async function giveDriversNameUsernames() {
   }
 }
 
-// Sample driver accounts for testing: five per tricycle service (70 in total), all with the password 1234.
-// They start Offline; sign in as one and choose Available to make them bookable.
-// Accounts that already exist (same driver ID or plate) are skipped, so restarting never creates duplicates.
-// Their usernames are made from their names like any driver's, e.g. juandelacruz.
-// For local development only: set SAMPLE_DRIVERS=false in ngilo-api/.env to stop creating them.
+// Sample accounts of Driver para i-testing.
 const SAMPLE_PASSWORD = '1234';
 const SAMPLE_FIRST_NAMES = [
   ['Juan', 'Male'], ['Maria', 'Female'], ['Jose', 'Male'], ['Ana', 'Female'], ['Pedro', 'Male'],
@@ -701,7 +659,7 @@ async function addSampleDrivers() {
     for (let n = 1; n <= 5; n += 1) {
       const userId = `DRV-${service.code}-${n}`;
       if (await get('SELECT 1 FROM users WHERE user_id = ?', [userId])) continue;
-      const plate = `${service.town[0]}-9${townIndex}${n}`; // K-901 to K-975, N-901 to N-955
+      const plate = `${service.town[0]}-9${townIndex}${n}`;
       if (await get('SELECT 1 FROM drivers WHERE plate_number = ?', [plate])) continue;
 
       const i = serviceIndex * 5 + n - 1;
@@ -738,7 +696,7 @@ async function setUpDatabase() {
   await upgradeOldDatabase();
   await setUpAdmin();
   await giveDriversNameUsernames();
-  // Usernames are unique whatever their capitals (Juan and juan are the same account name).
+
   await run('CREATE UNIQUE INDEX IF NOT EXISTS users_username_nocase ON users (username COLLATE NOCASE)').catch(() =>
     console.warn('Two accounts have usernames that differ only in capitals; rename one to enforce unique usernames.'),
   );
@@ -749,14 +707,12 @@ async function setUpDatabase() {
   await run(`DELETE FROM route_cache WHERE created_at < datetime('now', '-30 days')`);
 }
 
-// =====================================================================
 // Users and privacy
-// =====================================================================
 
 const initial = (word) => (word ? `${word.trim()[0].toUpperCase()}.` : '');
 const fullName = (user) => [user.first_name, user.surname].filter(Boolean).join(' ') || user.username;
 
-// 'Juan Dela Cruz' -> 'J*** D*** C***'. The same number of stars hides the name's length.
+// Asterisk of passengers.
 function maskName(name) {
   return String(name || '')
     .split(/\s+/)
@@ -765,7 +721,6 @@ function maskName(name) {
     .join(' ');
 }
 
-// Fields that are safe to send back after login. Never the password, address, age or sex.
 function publicUser(user, driver = null) {
   const result = {
     userId: user.user_id,
@@ -789,7 +744,6 @@ function publicUser(user, driver = null) {
   return result;
 }
 
-// The full record, only for the account owner.
 function privateProfile(user, driver = null) {
   return {
     ...publicUser(user, driver),
@@ -822,9 +776,7 @@ async function notify(userId, message, rideId = null) {
   await run('INSERT INTO notifications (user_id, message, ride_id) VALUES (?, ?, ?)', [userId, message, rideId]);
 }
 
-// =====================================================================
 // Authentication
-// =====================================================================
 
 async function requireAuth(req, res, next) {
   const header = req.get('authorization') || '';
@@ -855,10 +807,7 @@ const requireAdmin = requireRole('admin', 'Administrator');
 const requirePassenger = requireRole('passenger', 'Passenger');
 const requireDriver = requireRole('driver', 'Driver');
 
-// =====================================================================
 // Rides, segments and driver assignment
-// =====================================================================
-
 const ACTIVE_RIDE = ['Pending', 'Accepted', 'Assigned', 'In Progress'];
 const RIDE_STATUSES = [...ACTIVE_RIDE, 'Completed', 'Cancelled'];
 const DRIVER_STEPS = ['Accepted', 'Arriving', 'Picked Up', 'In Transit', 'Completed'];
@@ -902,7 +851,6 @@ function segmentResponse(g) {
   };
 }
 
-// Adds each ride's segments, and the current segment's driver and plate for the ride cards.
 async function addSegments(rides) {
   if (!rides.length) return rides;
   const ids = rides.map((r) => r.ride_id);
@@ -941,7 +889,6 @@ async function findRide(rideId) {
   return ride ? (await addSegments([ride]))[0] : null;
 }
 
-// The ride's status follows its segments, so the passenger sees one status for the whole trip.
 async function updateRideStatus(rideId) {
   const ride = await get('SELECT status FROM rides WHERE ride_id = ?', [rideId]);
   if (!ride || ride.status === 'Cancelled') return;
@@ -956,7 +903,6 @@ async function updateRideStatus(rideId) {
   await run('UPDATE rides SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE ride_id = ?', [status, rideId]);
 }
 
-// The segment that should move next: the first one that is not finished.
 async function currentSegment(rideId) {
   return get(
     "SELECT * FROM ride_segments WHERE ride_id = ? AND status NOT IN ('Completed', 'Cancelled') ORDER BY seq LIMIT 1",
@@ -968,9 +914,7 @@ async function passengerOf(rideId) {
   return (await get('SELECT passenger_id FROM rides WHERE ride_id = ?', [rideId])).passenger_id;
 }
 
-// Drivers who may take a ride of this service right now, in dispatch order: Available drivers of the
-// service itself first (in random order), then the authorized Poblacion backup service.
-// Offline, Online (not taking rides) and Driving drivers are never included.
+// Random driver kapag nag-select ng available driver.
 async function eligibleDrivers(serviceCode, excludeIds = []) {
   const services = [serviceCode, backupService(serviceCode)].filter(Boolean);
   return all(
@@ -985,8 +929,7 @@ async function eligibleDrivers(serviceCode, excludeIds = []) {
   );
 }
 
-// How many drivers of this service (or its authorized Poblacion backup) are signed in right now:
-// Online, Available or Driving. Only used to tell the passenger; it never decides whether they may book.
+// Kung available yung Driver.
 async function onlineDriverCount(serviceCode) {
   const services = [serviceCode, backupService(serviceCode)].filter(Boolean);
   const row = await get(
@@ -998,8 +941,7 @@ async function onlineDriverCount(serviceCode) {
   return row.count;
 }
 
-// What a passenger may see about an available driver: first name and surname initial, service, status,
-// and the position their phone shared in the last 2 minutes (never a made-up one).
+// Dikara makikita du Driver kung available.
 function availableDriverResponse(d) {
   const fresh = d.location_lat !== null && d.location_age !== null && d.location_age <= 120;
   return {
@@ -1014,8 +956,6 @@ function availableDriverResponse(d) {
   };
 }
 
-// A random eligible driver who has not declined this segment. `preferredId` is the driver the passenger
-// was shown on the booking screen; they get the ride if they are still eligible.
 async function findAvailableDriver(segment, excludeIds = [], preferredId = null) {
   const declined = await all('SELECT driver_id FROM segment_declines WHERE segment_id = ?', [segment.segment_id]);
   const drivers = await eligibleDrivers(segment.service_id, [...excludeIds, ...declined.map((d) => d.driver_id)]);
@@ -1032,7 +972,6 @@ async function assignDriver(segment, driverId) {
   await notify(driverId, `New ride request: ${segment.from_place} to ${segment.to_place}.`, segment.ride_id);
 }
 
-// Assigns a random driver, or leaves the segment Waiting until one becomes Available.
 async function assignRandomDriver(segment, excludeIds = [], preferredId = null) {
   const driverId = await findAvailableDriver(segment, excludeIds, preferredId);
   if (driverId) {
@@ -1050,7 +989,7 @@ async function freeDriver(driverId) {
   await run("UPDATE drivers SET status = 'Available' WHERE user_id = ? AND status = 'Driving'", [driverId]);
 }
 
-// When a driver becomes Available, give them the oldest waiting segment they may serve.
+// When a driver becomes Available, give them a segment.
 async function offerWaitingSegment(driverId) {
   const driver = await get("SELECT service_id FROM drivers WHERE user_id = ? AND status = 'Available'", [driverId]);
   if (!driver) return;
@@ -1124,25 +1063,15 @@ async function clearDriverLocation(driverId) {
   );
 }
 
-// =====================================================================
-// OpenStreetMap services (Nominatim for addresses, OSRM for road routes)
-// =====================================================================
-// Both are free public services with usage policies:
-//  - Nominatim: at most 1 request per second, an identifying User-Agent, and results may be cached.
-//    https://operations.osmfoundation.org/policies/nominatim/
-//  - The OSRM demo server: light use only, no heavy or commercial traffic.
-//    https://github.com/Project-OSRM/osrm-backend/wiki/Demo-server
-// Change NOMINATIM_URL or OSRM_URL in ngilo-api/.env to use your own server.
-
+// MapView by OpenStreetMap and OSRM.
 const NOMINATIM_URL = (process.env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org').replace(/\/$/, '');
 const OSRM_URL = (process.env.OSRM_URL || 'https://router.project-osrm.org').replace(/\/$/, '');
 const CONTACT = (process.env.MAP_CONTACT_EMAIL || '').trim();
 const USER_AGENT = `SakayAll/1.0 (tricycle booking school project${CONTACT ? `; ${CONTACT}` : ''})`;
 
-// A box around Kalibo and Numancia, used to keep geocoding results local.
+// A box around Kalibo and Numancia sa geocoding
 const AREA = { south: 11.55, west: 122.2, north: 11.85, east: 122.5 };
 
-// Runs requests to one service one at a time, at least `gapMs` apart.
 function requestQueue(gapMs) {
   let last = Promise.resolve();
   let lastTime = 0;
@@ -1187,12 +1116,12 @@ function nominatim(endpoint, params) {
   return nominatimQueue(() => fetchJson(`${NOMINATIM_URL}/${endpoint}?${query}`, 'The address service (Nominatim)'));
 }
 
-// The barangays a service is based in. Its marker must fall inside one of them.
+// Barangays service markers.
 function homeBarangays(service) {
   return isPoblacionService(service.code) ? ['Poblacion'] : SERVICE_AREAS[service.code];
 }
 
-// What to search for in OpenStreetMap for each service marker and the transfer point.
+// Du transfer point from Kalibo to Numancia.
 const PLACE_SEARCH = {
   'Pob. Kalibo': 'Poblacion, Kalibo, Aklan',
   'Pob. Numancia': 'Poblacion, Numancia, Aklan',
@@ -1201,9 +1130,7 @@ const PLACE_SEARCH = {
   [TRANSFER_POINT]: `${TRANSFER_POINT}, Kalibo, Aklan`,
 };
 
-// Finds a place in OpenStreetMap and keeps the result only if the official barangay boundaries agree.
-// A service marker must be an OSM place (village, quarter...) inside the barangay the service is based in.
-// Nothing is guessed: if no result passes, the place stays off the map until the admin places it.
+// Mga destination na gusto na may route rules.
 async function geocodePlace(place) {
   const service = SERVICES.find((s) => s.name === place.name);
   const search = PLACE_SEARCH[place.name] || `${place.name}, ${service?.town || 'Kalibo'}, Aklan`;
@@ -1226,15 +1153,13 @@ async function geocodePlace(place) {
         homeBarangays(service).includes(barangay.name);
       if (fits) return { lat, lng, address: shortAddress(result), osmRef: `${result.osm_type}/${result.osm_id}`, precise: true };
     } else if (['place', 'highway'].includes(result.category)) {
-      // The transfer point is a street, so its marker is the street's OSM position (marked approximate).
+
       return { lat, lng, address: shortAddress(result), osmRef: `${result.osm_type}/${result.osm_id}`, precise: false };
     }
   }
   return null;
 }
 
-// Looks up places that have no position yet (or all non-manual ones when `everything` is set).
-// Positions set by the admin are never replaced.
 async function refreshPlaceLocations(everything = false) {
   const places = await all(
     everything
@@ -1292,7 +1217,6 @@ async function pointFor(placeName, pin) {
   return place;
 }
 
-// Real road route between two points from OSRM. Results are cached for 30 days.
 async function roadRoute(origin, destination) {
   const cacheKey = [origin.lat, origin.lng, destination.lat, destination.lng].map((n) => n.toFixed(5)).join(',');
   const cached = await get(
@@ -1312,7 +1236,6 @@ async function roadRoute(origin, destination) {
   const route = data.routes?.[0];
   if (data.code !== 'Ok' || !route?.geometry) throw new HttpError(422, 'No road route was found between these points.');
 
-  // OSRM moves each point to the nearest road. If that road is far away, the route would not be real.
   const farFromRoad = (data.waypoints || []).some((w) => w.distance > 300);
   if (farFromRoad) throw new HttpError(422, 'One of the points is more than 300 m from a road. Choose a spot on or near a road.');
 
@@ -1326,7 +1249,6 @@ async function roadRoute(origin, destination) {
   return result;
 }
 
-// One route per segment. The exact pins only replace the first pickup and the last destination.
 async function routesForSegments(segments, pickupPin, destinationPin) {
   const routes = [];
   for (const [index, segment] of segments.entries()) {
@@ -1342,7 +1264,6 @@ async function routesForSegments(segments, pickupPin, destinationPin) {
   return routes;
 }
 
-// Small per-user limits so a stuck screen can't flood the free map services or the database.
 const recentRouteCalls = new Map();
 function allowRouteCall(userId) {
   const now = Date.now();
@@ -1352,7 +1273,6 @@ function allowRouteCall(userId) {
   return calls.length <= 60;
 }
 
-// "Street, neighbourhood, Kalibo, Aklan" without the region, ZIP code and country.
 function shortAddress(result) {
   return String(result.display_name || '')
     .split(', ')
@@ -1360,9 +1280,6 @@ function shortAddress(result) {
     .join(', ');
 }
 
-// Readable address of a map point, for display only. The barangay always comes from the official
-// boundaries, because OpenStreetMap's own barangay tags in this area are incomplete.
-// Cached in SQLite (rounded to about 10 m), so the same spot is never looked up twice.
 async function addressAt(point) {
   const key = `${point.lat.toFixed(4)},${point.lng.toFixed(4)}`;
   const cached = await get('SELECT address FROM address_cache WHERE cache_key = ?', [key]);
@@ -1373,14 +1290,11 @@ async function addressAt(point) {
     if (address) await run('INSERT OR REPLACE INTO address_cache (cache_key, address) VALUES (?, ?)', [key, address]);
     return address;
   } catch {
-    return null; // the address is only a label; the booking still works without it
+    return null; // the address is only a label
   }
 }
 
-// Everything the booking screen shows: barangays, services, the fare and the road routes.
-// The fare comes only from the barangays and the Sakay All fare rules, so it is always shown when the trip
-// has a fare rule. The road route is extra information: if OSRM or a transfer point's location is
-// unavailable, the fare still appears and the route is reported as unavailable (never guessed).
+// Tanan nga booking screen shows: barangays, services, the fare and the road routes.
 async function planTrip(body) {
   const from = describePoint(body.pickup);
   const to = describePoint(body.destination);
@@ -1400,8 +1314,6 @@ async function planTrip(body) {
   }
   const routed = !routeError && routes.length === quote.segments.length;
 
-  // Online drivers for each ride. The first ride's driver is picked at random now, with the same rules used
-  // when the ride is requested; later rides get their driver when the passenger reaches them.
   for (const [index, segment] of quote.segments.entries()) {
     const drivers = await eligibleDrivers(segment.serviceCode);
     segment.availableDrivers = drivers.length;
@@ -1421,10 +1333,7 @@ async function planTrip(body) {
 
 const lastLocationSave = new Map();
 
-// =====================================================================
 // API: services, places and fares
-// =====================================================================
-
 app.get('/api/services', async (req, res) => {
   const services = await all('SELECT * FROM services ORDER BY town, name');
   res.json(
@@ -1442,15 +1351,10 @@ app.get('/api/places', requireAuth, async (req, res) => {
   res.json({ places: await placeList() });
 });
 
-// Barangay boundaries and which service covers each one.
 app.get('/api/coverage', (req, res) => {
   res.json(coverageGeoJson);
 });
 
-// The barangay and address of one map point (current location or a tapped destination).
-// The barangay and address of one map point (a tapped pickup/destination, or the passenger's GPS position).
-// A tapped point outside Kalibo and Numancia is refused. The GPS position (`current: true`) may be anywhere:
-// it is then described but marked as outside the service area, so it can't become a pickup.
 app.post('/api/locate', requireAuth, async (req, res) => {
   if (!allowRouteCall(req.user.user_id)) throw new HttpError(429, 'Too many map requests. Try again in a minute.');
   const lat = Number(req.body?.lat);
@@ -1476,10 +1380,7 @@ app.get('/api/tricycles/availability', requireAuth, async (req, res) => {
   res.json(result);
 });
 
-// =====================================================================
 // API: accounts
-// =====================================================================
-
 app.post('/api/signup', async (req, res) => {
   const body = req.body || {};
   const role = body.role === 'driver' ? 'driver' : 'passenger';
@@ -1494,7 +1395,6 @@ app.post('/api/signup', async (req, res) => {
     zip_code: readZipCode(body.zipCode),
     age: readAge(body.age),
     sex: text(body.sex, 10),
-    // Drivers don't choose a username: it is made from their name when the account is saved.
     username: role === 'driver' ? '' : text(body.username, 40),
   };
 
@@ -1603,7 +1503,6 @@ app.get('/api/profile', requireAuth, async (req, res) => {
 app.put('/api/profile', requireAuth, async (req, res) => {
   const body = req.body || {};
   const me = req.user;
-  // A driver's username comes from their name and can't be edited; passengers may change theirs.
   const username = me.role === 'driver' ? me.username : text(body.username, 40);
   if (!username) throw new HttpError(400, 'Enter a username.');
   if (await get('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND user_id <> ?', [username, me.user_id])) {
@@ -1646,10 +1545,7 @@ app.put('/api/profile', requireAuth, async (req, res) => {
   res.json(await userResponse(updated, privateProfile));
 });
 
-// =====================================================================
 // API: passenger rides
-// =====================================================================
-
 app.post('/api/rides', requireAuth, requirePassenger, async (req, res) => {
   const trip = await planTrip(req.body);
   const quotedTotal = Number(req.body.quotedTotal);
@@ -1674,7 +1570,7 @@ app.post('/api/rides', requireAuth, requirePassenger, async (req, res) => {
         req.user.user_id,
         trip.from,
         trip.to,
-        trip.distanceMeters == null ? 0 : Math.round(trip.distanceMeters / 100) / 10, // 0 = road route unavailable
+        trip.distanceMeters == null ? 0 : Math.round(trip.distanceMeters / 100) / 10,
         trip.durationSeconds == null ? null : Math.round(trip.durationSeconds / 60),
         trip.totalFare,
         trip.farePerHead,
@@ -1730,7 +1626,7 @@ app.patch('/api/rides/:rideId/cancel', requireAuth, requirePassenger, async (req
   res.json(await findRide(req.params.rideId));
 });
 
-// The passenger can ask for another driver before the assigned one accepts. The fare stays the same.
+// Passenger ga ask if pwedeng mag-change.
 app.patch('/api/rides/:rideId/change-driver', requireAuth, requirePassenger, async (req, res) => {
   await transaction(async () => {
     const ride = await findOwnRide(req.params.rideId, req.user.user_id);
@@ -1761,7 +1657,6 @@ app.patch('/api/rides/:rideId/pay', requireAuth, requirePassenger, async (req, r
   res.json(await findRide(ride.ride_id));
 });
 
-// The assigned driver's live location, only while that driver is on this ride.
 app.get('/api/rides/:rideId/driver-location', requireAuth, requirePassenger, async (req, res) => {
   const ride = await findOwnRide(req.params.rideId, req.user.user_id);
   if (!ACTIVE_RIDE.includes(ride.status))
@@ -1794,10 +1689,7 @@ app.get('/api/rides/:rideId/driver-location', requireAuth, requirePassenger, asy
   });
 });
 
-// =====================================================================
-// API: drivers
-// =====================================================================
-
+// API: para sa drivers
 const driverSegmentQuery = `
   SELECT g.*, s.color AS service_color, r.passengers, r.passenger_id, r.created_at AS ride_created_at,
          r.pickup AS ride_pickup, r.destination AS ride_destination,
@@ -1809,7 +1701,6 @@ const driverSegmentQuery = `
   JOIN users u ON u.user_id = r.passenger_id
   JOIN services s ON s.service_id = g.service_id`;
 
-// Drivers only ever see a masked passenger name.
 function driverSegmentResponse(g) {
   const isFirst = g.seq === 1 && g.pickup_lat !== null;
   const isLast = g.seq === g.segment_count && g.destination_lat !== null;
@@ -1838,7 +1729,6 @@ function driverSegmentResponse(g) {
   };
 }
 
-// Total earned from completed segments since a date ('start of month', etc.), or all time with no date.
 async function earnings(driverId, ...since) {
   const dateFilter = since.length
     ? `AND date(g.completed_at, 'localtime') >= date('now', 'localtime', ${placeholders(since)})`
@@ -1851,15 +1741,12 @@ async function earnings(driverId, ...since) {
   );
 }
 
-// Services whose waiting rides this driver may take: their own, plus any service they are the authorized backup for.
 function servedServices(driverServiceId) {
   return SERVICES.filter((s) => s.code === driverServiceId || backupService(s.code) === driverServiceId).map(
     (s) => s.code,
   );
 }
 
-// Bookings with no driver yet (status Waiting) that this driver may accept: the passenger's current ride of
-// the trip, in a service the driver serves, not declined by this driver, oldest first.
 async function pendingBookingsFor(driver) {
   if (!['Online', 'Available'].includes(driver.status)) return [];
   const codes = servedServices(driver.service_id);
@@ -1953,8 +1840,6 @@ app.post('/api/driver/segments/:id/accept', requireAuth, requireDriver, async (r
   res.json({ success: true });
 });
 
-// A driver who is Online or Available accepts a booking that is still waiting for a driver.
-// The update only succeeds while the booking has no driver, so two drivers can never both get it.
 app.post('/api/driver/segments/:id/claim', requireAuth, requireDriver, async (req, res) => {
   await transaction(async () => {
     const driver = await findDriver(req.user.user_id);
@@ -2094,7 +1979,6 @@ app.get('/api/driver/history', requireAuth, requireDriver, async (req, res) => {
   res.json(rows.map(driverSegmentResponse));
 });
 
-// The driver's real browser location, saved while Online, Available or Driving.
 app.put('/api/driver/location', requireAuth, requireDriver, async (req, res) => {
   const lat = Number(req.body.lat);
   const lng = Number(req.body.lng);
@@ -2118,10 +2002,7 @@ app.put('/api/driver/location', requireAuth, requireDriver, async (req, res) => 
   res.json({ success: true });
 });
 
-// =====================================================================
 // API: messages
-// =====================================================================
-
 const MESSAGE_MAX_LENGTH = 1000;
 const MESSAGE_IMAGE_MAX_LENGTH = 1_500_000;
 const IMAGE_SIGNATURES = {
@@ -2288,10 +2169,7 @@ app.post('/api/conversations/:userId/messages', requireAuth, requireRider, async
   res.status(201).json(messageResponse(message, me));
 });
 
-// =====================================================================
 // API: notifications
-// =====================================================================
-
 app.get('/api/notifications', requireAuth, async (req, res) => {
   res.json(
     await all('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC', [req.user.user_id]),
@@ -2312,10 +2190,7 @@ app.patch('/api/notifications/:id/read', requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-// =====================================================================
 // API: maps
-// =====================================================================
-
 app.post('/api/maps/routes', requireAuth, async (req, res) => {
   const segments = (Array.isArray(req.body.segments) ? req.body.segments.slice(0, 4) : [])
     .map((s) => ({ from: text(s?.from, 60), to: text(s?.to, 60) }))
@@ -2325,10 +2200,7 @@ app.post('/api/maps/routes', requireAuth, async (req, res) => {
   res.json({ routes: await routesForSegments(segments, req.body.pickupPoint, req.body.destinationPoint) });
 });
 
-// =====================================================================
 // API: admin
-// =====================================================================
-
 app.get('/api/admin/stats', requireAuth, requireAdmin, async (req, res) => {
   res.json(
     await get(`SELECT
@@ -2400,7 +2272,7 @@ app.get('/api/admin/rides', requireAuth, requireAdmin, async (req, res) => {
   res.json(await addSegments(rides));
 });
 
-// The admin can cancel a ride, or give its current segment to a chosen available driver.
+// Admin cancelation it anang booking
 app.patch('/api/admin/rides/:rideId', requireAuth, requireAdmin, async (req, res) => {
   const { action, driverId } = req.body;
   await transaction(async () => {
@@ -2433,7 +2305,7 @@ app.patch('/api/admin/rides/:rideId', requireAuth, requireAdmin, async (req, res
   res.json(await findRide(req.params.rideId));
 });
 
-// The admin drags a place marker to its real position, or resets it to the OpenStreetMap result.
+// Pwedeng mag it destination.
 app.put('/api/admin/places/location', requireAuth, requireAdmin, async (req, res) => {
   const name = text(req.body.name, 60);
   if (!(await get('SELECT 1 FROM places WHERE name = ?', [name]))) throw new HttpError(404, 'Unknown place.');
@@ -2460,11 +2332,7 @@ app.post('/api/admin/places/refresh', requireAuth, requireAdmin, async (req, res
   res.json({ ...result, places: await placeList() });
 });
 
-// =====================================================================
 // Error handling and start-up
-// =====================================================================
-
-// Express 5 sends errors from async route handlers here.
 app.use((error, req, res, next) => {
   if (error instanceof HttpError) return res.status(error.status).json({ error: error.message });
   if (error.type === 'entity.parse.failed')

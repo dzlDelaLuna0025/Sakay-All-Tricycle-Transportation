@@ -66,7 +66,7 @@ function RequireAuth({ children, role }) {
   return cloneElement(children, { user });
 }
 
-// Signed-in users who open the login or sign-up page go straight to their dashboard.
+
 function GuestOnly({ children }) {
   const user = getStoredUser();
   if (user?.token && user.home) return <Navigate to={user.home} replace />;
